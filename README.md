@@ -16,3 +16,18 @@ lake env lean --run Test.lean
 ```
 
 The byte-for-byte round-trip theorem is in progress.
+
+## Benchmark
+
+```sh
+lake build qoi-bench
+cc -O3 -std=c99 -Wall -Wextra bench/reference_driver.c -o .lake/build/bin/qoi-bench-c
+python3 bench/run.py
+```
+
+The benchmark compares the native Lean executable with the vendored
+[QOI C reference](bench/reference/README.md) on four deterministic RGB and
+RGBA fixtures. Each executable warms up once and times encoding and decoding
+in memory. The runner requires byte-identical encoded files and verifies both
+decoded buffers against the original pixels. GitHub Actions adds the throughput
+table to its run summary. Throughput varies by machine and does not gate CI.

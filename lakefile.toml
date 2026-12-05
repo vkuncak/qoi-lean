@@ -4,3 +4,7 @@ defaultTargets = ["QOI"]
 
 [[lean_lib]]
 name = "QOI"
+
+[[lean_exe]]
+name = "qoi-bench"
+root = "Bench"

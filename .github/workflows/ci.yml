@@ -1,0 +1,28 @@
+name: Lean CI and QOI benchmark
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+      - name: Build Lean library and native benchmark
+        run: |
+          lake build
+          lake build qoi-bench
+      - name: Run Lean tests
+        run: lake env lean --run Test.lean
+      - name: Build vendored C reference
+        run: cc -O3 -std=c99 -Wall -Wextra bench/reference_driver.c -o .lake/build/bin/qoi-bench-c
+      - name: Compare codecs and report throughput
+        run: python3 bench/run.py
