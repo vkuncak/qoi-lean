@@ -1,0 +1,6 @@
+name = "qoi-lean"
+version = "0.1.0"
+defaultTargets = ["QOI"]
+
+[[lean_lib]]
+name = "QOI"
