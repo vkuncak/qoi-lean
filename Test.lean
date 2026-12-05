@@ -2,6 +2,10 @@ import QOI
 
 open QOI
 
+/-- info: 'QOI.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms QOI.decode_encode
+
 private def check (test : IO Bool) (label : String) : IO Unit := do
   unless ← test do
     throw (IO.userError label)

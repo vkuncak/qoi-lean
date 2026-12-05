@@ -15,7 +15,20 @@ lake build
 lake env lean --run Test.lean
 ```
 
-The byte-for-byte round-trip theorem is in progress.
+## Round-trip theorem
+
+For every valid image, decoding the result of encoding returns the same
+header and the original packed pixel bytes. Lean checks this theorem for
+the public functions used by the native benchmark.
+
+```lean
+theorem QOI.decode_encode (img : QOI.Image) (valid : img.Valid) :
+    (QOI.encode img >>= QOI.decode) = some img
+```
+
+Validity requires the Bolts dimension and channel bounds and exactly
+`width * height * channels` input bytes. The CI test verifies that the
+theorem depends only on Lean's standard foundational axioms.
 
 ## Benchmark
 
