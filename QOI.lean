@@ -66,7 +66,7 @@ private def emptyIndex : Array Pixel := Array.replicate 64 default
 @[inline] private def emitNonRun (out : ByteArray) (table : Array Pixel)
     (prev p : Pixel) : ByteArray × Array Pixel :=
   let slot := p.slot
-  if table[slot]! = p then
+  if table[slot]?.getD default = p then
     (out.push (UInt8.ofNat slot), table)
   else
     let table := table.set! slot p
@@ -128,6 +128,107 @@ def encode (img : Image) : Option ByteArray :=
   else
     none
 
+private theorem slot_lt (p : Pixel) : p.slot < 64 := by
+  change (_ &&& (63 : UInt8)) < (64 : UInt8)
+  bv_decide
+
+private theorem byteAt_eq {bytes : ByteArray} {i : Nat} (h : i < bytes.size) :
+    byteAt bytes i = bytes[i] := by
+  simp [byteAt, getElem?_pos, h]
+
+private theorem byteAt_append_right (front chunk tailBytes : ByteArray) (i : Nat)
+    (h : i < chunk.size) :
+    byteAt (front ++ chunk ++ tailBytes) (front.size + i) = byteAt chunk i := by
+  have hi : front.size + i < (front ++ chunk).size := by simpa using h
+  have ht : front.size + i < (front ++ chunk ++ tailBytes).size := by
+    simp at hi ⊢
+    omega
+  rw [byteAt_eq ht, ByteArray.getElem_append_left hi, ByteArray.getElem_append_right (by omega)]
+  simp [byteAt_eq h]
+
+private theorem writeReadPixel (pixels out : ByteArray) (pos channels : Nat)
+    (alpha : UInt8) (hc : channels = 3 ∨ channels = 4)
+    (h : pos + channels ≤ pixels.size) :
+    writePixel out channels (readPixel pixels pos channels alpha) =
+      out ++ pixels.extract pos (pos + channels) := by
+  rcases hc with rfl | rfl
+  · rw [ByteArray.extract_add_three h]
+    rw [show [pixels[pos], pixels[pos + 1], pixels[pos + 2]] =
+      [pixels[pos]] ++ [pixels[pos + 1]] ++ [pixels[pos + 2]] by rfl]
+    simp only [writePixel, readPixel, byteAt_eq (by omega : pos < pixels.size),
+      byteAt_eq (by omega : pos + 1 < pixels.size),
+      byteAt_eq (by omega : pos + 2 < pixels.size), List.toByteArray_append,
+      ← ByteArray.append_assoc]
+    simp [ByteArray.append_toByteArray_singleton]
+  · rw [ByteArray.extract_add_four h]
+    rw [show [pixels[pos], pixels[pos + 1], pixels[pos + 2], pixels[pos + 3]] =
+      [pixels[pos]] ++ [pixels[pos + 1]] ++ [pixels[pos + 2]] ++ [pixels[pos + 3]] by rfl]
+    simp only [writePixel, readPixel, byteAt_eq (by omega : pos < pixels.size),
+      byteAt_eq (by omega : pos + 1 < pixels.size),
+      byteAt_eq (by omega : pos + 2 < pixels.size),
+      byteAt_eq (by omega : pos + 3 < pixels.size), List.toByteArray_append,
+      ← ByteArray.append_assoc]
+    simp [ByteArray.append_toByteArray_singleton]
+
+/- The encoder subtracts and biases bytes modulo 256, matching the Scala
+   signed-byte range tests. These lemmas also cover channel wraparound. -/
+private theorem diffFields (r g b : UInt8) (hr : r < 4) (hg : g < 4)
+    (hb : b < 4) :
+    let tag := (64 : UInt8) ||| (r <<< 4) ||| (g <<< 2) ||| b
+    64 ≤ tag ∧ tag < 128 ∧
+      ((tag >>> 4) &&& 3) = r ∧ ((tag >>> 2) &&& 3) = g ∧ (tag &&& 3) = b := by
+  dsimp
+  bv_decide
+
+private theorem lumaFields (g r b : UInt8) (hg : g < 64)
+    (hr : r < 16) (hb : b < 16) :
+    let tag := (128 : UInt8) ||| g
+    let payload := (r <<< 4) ||| b
+    128 ≤ tag ∧ tag < 192 ∧
+      (tag &&& 63) = g ∧ (payload >>> 4) = r ∧ (payload &&& 15) = b := by
+  dsimp
+  bv_decide
+
+private theorem diffChannels (previous current : UInt8) :
+    previous + (current - previous + 2) - 2 = current := by
+  bv_decide
+
+private theorem lumaChannels (previous current greenDelta : UInt8) :
+    previous + greenDelta + (current - previous - greenDelta + 8) - 8 =
+      current := by
+  bv_decide
+
+private theorem diffRoundTrip (prev p : Pixel) (alpha : p.a = prev.a)
+    (hr : p.r - prev.r + 2 < 4) (hg : p.g - prev.g + 2 < 4)
+    (hb : p.b - prev.b + 2 < 4) :
+    let tag := (64 : UInt8) ||| ((p.r - prev.r + 2) <<< 4) |||
+      ((p.g - prev.g + 2) <<< 2) ||| (p.b - prev.b + 2)
+    64 ≤ tag ∧ tag < 128 ∧ applyDiff prev tag = p := by
+  dsimp
+  have ⟨lo, hi, r, g, b⟩ := diffFields _ _ _ hr hg hb
+  refine ⟨lo, hi, ?_⟩
+  simp only [applyDiff, r, g, b, diffChannels, ← alpha]
+
+private theorem lumaRoundTrip (prev p : Pixel) (alpha : p.a = prev.a)
+    (hg : p.g - prev.g + 32 < 64)
+    (hr : p.r - prev.r - (p.g - prev.g) + 8 < 16)
+    (hb : p.b - prev.b - (p.g - prev.g) + 8 < 16) :
+    let dg := p.g - prev.g
+    let tag := (128 : UInt8) ||| (dg + 32)
+    let payload := ((p.r - prev.r - dg + 8) <<< 4) ||| (p.b - prev.b - dg + 8)
+    128 ≤ tag ∧ tag < 192 ∧ applyLuma prev tag payload = p := by
+  dsimp
+  have ⟨lo, hi, g, r, b⟩ := lumaFields _ _ _ hg hr hb
+  refine ⟨lo, hi, ?_⟩
+  have dg : p.g - prev.g + 32 - 32 = p.g - prev.g := by
+    generalize p.g - prev.g = v
+    bv_decide
+  have green : prev.g + (p.g - prev.g) = p.g := by
+    generalize prev.g = v
+    generalize p.g = w
+    bv_decide
+  simp only [applyLuma, r, g, b, dg, lumaChannels, green, ← alpha]
+
 private def repeatPixel (channels : Nat) (p : Pixel) : Nat → ByteArray → ByteArray
   | 0, out => out
   | n + 1, out => repeatPixel channels p n (writePixel out channels p)
@@ -152,7 +253,7 @@ private def decodeLoop (bytes : ByteArray) (channels endPos : Nat)
     else
       let (p, width) :=
         if tag < 64 then
-          (table[tag.toNat]!, 1)
+          (table[tag.toNat]?.getD default, 1)
         else if tag < 128 then
           (applyDiff prev tag, 1)
         else if tag < 192 then
