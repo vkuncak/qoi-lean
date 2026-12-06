@@ -6,6 +6,7 @@ import os
 from filecmp import cmp
 from pathlib import Path
 from random import Random
+from statistics import median
 from subprocess import check_output
 from tempfile import TemporaryDirectory
 
@@ -36,7 +37,44 @@ def run(binary, inputs, temp, label):
     encoded, decoded = (temp / f"{label}.{extension}" for extension in ("qoi", "raw"))
     times = check_output([str(binary), *inputs, str(encoded), str(decoded)], text=True)
     encode_nanos, decode_nanos = map(int, times.split())
+    if encode_nanos <= 0 or decode_nanos <= 0:
+        raise SystemExit(f"{label}: benchmark returned a nonpositive elapsed time")
     return encoded, decoded, encode_nanos, decode_nanos
+
+
+def compare_fixture(binaries, reference, inputs, raw_path, repeats, offset):
+    fixture_dir = raw_path.parent
+    label = fixture_dir.name
+    timings = {name: [] for name in binaries}
+    order = tuple(binaries)
+    for repeat in range(repeats):
+        # Rotate each fixture and sample so the same codec need not always run first.
+        start = (offset + repeat) % len(order) if repeats > 1 else 0
+        with TemporaryDirectory(dir=fixture_dir) as directory:
+            encoded_files = {}
+            for name in order[start:] + order[:start]:
+                encoded, decoded, encode, decode = run(binaries[name], inputs, Path(directory), name)
+                if not cmp(decoded, raw_path, shallow=False):
+                    raise SystemExit(f"{label}: {name} decoded pixels differ from the input")
+                decoded.unlink()
+                timings[name].append((encode, decode))
+                encoded_files[name] = encoded
+            reference_file = encoded_files[reference]
+            encoded_size = reference_file.stat().st_size
+            for name, encoded in encoded_files.items():
+                if name != reference and not cmp(encoded, reference_file, shallow=False):
+                    raise SystemExit(f"{label}: {name} encoded file differs from {reference}")
+    encode_times = {name: median(encode for encode, _ in samples) for name, samples in timings.items()}
+    decode_times = {name: median(decode for _, decode in samples) for name, samples in timings.items()}
+    return encoded_size, encode_times, decode_times
+
+
+def row(columns):
+    return "| " + " | ".join(columns) + " |"
+
+
+def table_header(section, columns):
+    return [f"### {section}", "", row(columns), row(["---"] + ["---:"] * (len(columns) - 1))]
 
 
 def main():
@@ -44,12 +82,34 @@ def main():
     parser.add_argument("--lean", type=Path, default=Path(".lake/build/bin/qoi-bench"))
     parser.add_argument("--fast", type=Path, default=Path(".lake/build/bin/qoi-bench-fast"))
     parser.add_argument("--reference", type=Path, default=Path(".lake/build/bin/qoi-bench-c"))
+    parser.add_argument("--indexed", type=Path, help="experimental indexed-write encoder benchmark")
+    parser.add_argument("--staged", type=Path, help="experimental staged-write encoder benchmark")
+    parser.add_argument("--fused", type=Path, help="external fused encoder benchmark using the same CLI")
+    parser.add_argument("--reference-clang", type=Path, help="optional Clang build of the C benchmark")
     parser.add_argument("--iterations", type=int, default=7)
+    parser.add_argument("--repeats", type=int, default=1, help="report the median of this many process runs")
     parser.add_argument("--width", type=int, default=1024)
     parser.add_argument("--height", type=int, default=768)
     args = parser.parse_args()
-    if not 1 <= args.width <= 8192 or not 1 <= args.height <= 8192 or args.iterations < 1:
-        parser.error("dimensions must be 1–8192 and iterations must be positive")
+    if not 1 <= args.width <= 8192 or not 1 <= args.height <= 8192:
+        parser.error("dimensions must be 1–8192")
+    if args.iterations < 1 or args.repeats < 1:
+        parser.error("iterations and repeats must be positive")
+
+    baseline = "Baseline Lean"
+    optimized = "Optimized Lean"
+    reference = "C reference (cc)" if args.reference_clang else "C reference"
+    reference_binaries = {reference: args.reference}
+    if args.reference_clang:
+        reference_binaries["C reference (Clang)"] = args.reference_clang
+    lean_binaries = {baseline: args.lean, optimized: args.fast}
+    for name, binary in (("Indexed Lean (exp.)", args.indexed), ("Staged Lean (exp.)", args.staged),
+                         ("Fused experiment", args.fused)):
+        if binary:
+            lean_binaries[name] = binary
+    binaries = reference_binaries | lean_binaries
+    encoders = [*lean_binaries, *reference_binaries]
+    decoders = [baseline, optimized, *reference_binaries]
 
     def rate(size, ns):
         return size * args.iterations * 1_000 / ns
@@ -57,57 +117,35 @@ def main():
     intro = [
         "## QOI codec benchmark",
         "",
-        f"{args.width} × {args.height}, {args.iterations} timed iterations after one warmup.",
+        f"{args.width} × {args.height}, {args.iterations} timed "
+        f"{'iteration' if args.iterations == 1 else 'iterations'} after one warmup.",
         "Throughput is in MB/s of raw pixels. Higher is faster.",
-        "Speedup is optimized Lean throughput divided by baseline Lean throughput.",
+        "Fast speedup is optimized Lean throughput divided by baseline Lean throughput.",
         "",
     ]
-    encode_rows = [
-        "### Encode",
-        "",
-        "| Fixture | QOI bytes | Baseline Lean | Optimized Lean | C reference | Speedup |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    decode_rows = [
-        "### Decode",
-        "",
-        "| Fixture | Baseline Lean | Optimized Lean | C reference | Speedup |",
-        "| --- | ---: | ---: | ---: | ---: |",
-    ]
+    if args.repeats > 1:
+        intro.insert(-1, f"Reported rates use the median elapsed time of {args.repeats} process runs.")
+    encode_rows = table_header("Encode", ["Fixture", "QOI bytes", *encoders, "Fast speedup"])
+    decode_rows = table_header("Decode", ["Fixture", *decoders, "Fast speedup"])
     with TemporaryDirectory() as name:
         temp = Path(name)
-        for label, channels, raw in fixtures(args.width, args.height):
+        for offset, (label, channels, raw) in enumerate(fixtures(args.width, args.height)):
             fixture_dir = temp / label
             fixture_dir.mkdir()
             raw_path = fixture_dir / "input.raw"
             raw_path.write_bytes(raw)
             inputs = list(map(str, (raw_path, args.width, args.height, channels, args.iterations)))
-            c_encoded, c_decoded, c_encode, c_decode = run(args.reference, inputs, fixture_dir, "c")
-            if not cmp(c_decoded, raw_path, shallow=False):
-                raise SystemExit(f"{label}: C reference decoded pixels differ from the input")
-
-            lean_times = []
-            for version, binary in (("baseline", args.lean), ("optimized", args.fast)):
-                encoded, decoded, encode_ns, decode_ns = run(binary, inputs, fixture_dir, version)
-                if not cmp(encoded, c_encoded, shallow=False):
-                    raise SystemExit(f"{label}: {version} Lean encoded file differs from C")
-                if not cmp(decoded, raw_path, shallow=False):
-                    raise SystemExit(f"{label}: {version} Lean decoded pixels differ from the input")
-                lean_times.append((encode_ns, decode_ns))
-
-            (lean_encode, lean_decode), (fast_encode, fast_decode) = lean_times
-            enc_rates = [rate(len(raw), nanos) for nanos in (lean_encode, fast_encode, c_encode)]
-            dec_rates = [rate(len(raw), nanos) for nanos in (lean_decode, fast_decode, c_decode)]
-            encode_rows.append(
-                f"| {label} | {c_encoded.stat().st_size:,} | "
-                + " | ".join(f"{value:.1f}" for value in enc_rates)
-                + f" | {lean_encode / fast_encode:.2f}× |"
+            size, encode_times, decode_times = compare_fixture(
+                binaries, reference, inputs, raw_path, args.repeats, offset
             )
-            decode_rows.append(
-                f"| {label} | "
-                + " | ".join(f"{value:.1f}" for value in dec_rates)
-                + f" | {lean_decode / fast_decode:.2f}× |"
-            )
+            encode_rows.append(row([
+                label, f"{size:,}", *(f"{rate(len(raw), encode_times[name]):.1f}" for name in encoders),
+                f"{encode_times[baseline] / encode_times[optimized]:.2f}×",
+            ]))
+            decode_rows.append(row([
+                label, *(f"{rate(len(raw), decode_times[name]):.1f}" for name in decoders),
+                f"{decode_times[baseline] / decode_times[optimized]:.2f}×",
+            ]))
 
     report = "\n".join([*intro, *encode_rows, "", *decode_rows]) + "\n"
     print(report, end="")

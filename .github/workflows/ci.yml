@@ -20,10 +20,18 @@ jobs:
       - name: Build Lean library and native benchmarks
         run: |
           lake build
-          lake build qoi-bench qoi-bench-fast
+          lake build qoi-bench qoi-bench-fast qoi-bench-indexed qoi-bench-staged
       - name: Run Lean tests
         run: lake env lean --run Test.lean
-      - name: Build vendored C reference
-        run: cc -O3 -std=c99 -Wall -Wextra bench/reference_driver.c -o .lake/build/bin/qoi-bench-c
+      - name: Build vendored C reference with cc and Clang
+        run: |
+          cc --version
+          clang --version
+          cc -O3 -std=c99 -Wall -Wextra bench/reference_driver.c -o .lake/build/bin/qoi-bench-c
+          clang -O3 -std=c99 -Wall -Wextra bench/reference_driver.c -o .lake/build/bin/qoi-bench-c-clang
       - name: Compare codecs and report throughput
-        run: python3 bench/run.py
+        run: |
+          python3 bench/run.py --repeats 3 \
+            --indexed .lake/build/bin/qoi-bench-indexed \
+            --staged .lake/build/bin/qoi-bench-staged \
+            --reference-clang .lake/build/bin/qoi-bench-c-clang
