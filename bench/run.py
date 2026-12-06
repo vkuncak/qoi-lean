@@ -3,6 +3,7 @@
 
 import argparse
 import os
+from filecmp import cmp
 from pathlib import Path
 from random import Random
 from subprocess import check_output
@@ -35,12 +36,13 @@ def run(binary, inputs, temp, label):
     encoded, decoded = (temp / f"{label}.{extension}" for extension in ("qoi", "raw"))
     times = check_output([str(binary), *inputs, str(encoded), str(decoded)], text=True)
     encode_nanos, decode_nanos = map(int, times.split())
-    return encoded.read_bytes(), decoded.read_bytes(), encode_nanos, decode_nanos
+    return encoded, decoded, encode_nanos, decode_nanos
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lean", type=Path, default=Path(".lake/build/bin/qoi-bench"))
+    parser.add_argument("--fast", type=Path, default=Path(".lake/build/bin/qoi-bench-fast"))
     parser.add_argument("--reference", type=Path, default=Path(".lake/build/bin/qoi-bench-c"))
     parser.add_argument("--iterations", type=int, default=7)
     parser.add_argument("--width", type=int, default=1024)
@@ -52,32 +54,62 @@ def main():
     def rate(size, ns):
         return size * args.iterations * 1_000 / ns
 
-    rows = [
+    intro = [
         "## QOI codec benchmark",
         "",
         f"{args.width} × {args.height}, {args.iterations} timed iterations after one warmup.",
         "Throughput is in MB/s of raw pixels. Higher is faster.",
+        "Speedup is optimized Lean throughput divided by baseline Lean throughput.",
         "",
-        "| Fixture | QOI bytes | Lean encode | C encode | Lean decode | C decode |",
+    ]
+    encode_rows = [
+        "### Encode",
+        "",
+        "| Fixture | QOI bytes | Baseline Lean | Optimized Lean | C reference | Speedup |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    decode_rows = [
+        "### Decode",
+        "",
+        "| Fixture | Baseline Lean | Optimized Lean | C reference | Speedup |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ]
     with TemporaryDirectory() as name:
         temp = Path(name)
-        raw_path = temp / "input.raw"
         for label, channels, raw in fixtures(args.width, args.height):
+            fixture_dir = temp / label
+            fixture_dir.mkdir()
+            raw_path = fixture_dir / "input.raw"
             raw_path.write_bytes(raw)
             inputs = list(map(str, (raw_path, args.width, args.height, channels, args.iterations)))
-            c_encoded, c_decoded, c_encode, c_decode = run(args.reference, inputs, temp, "c")
-            lean_encoded, lean_decoded, lean_encode, lean_decode = run(args.lean, inputs, temp, "lean")
-            if lean_encoded != c_encoded:
-                raise SystemExit(f"{label}: Lean and C encoded files differ")
-            if lean_decoded != raw or c_decoded != raw:
-                raise SystemExit(f"{label}: decoded pixels differ from the input")
-            rates = [rate(len(raw), nanos) for nanos in (lean_encode, c_encode, lean_decode, c_decode)]
-            rows.append(f"| {label} | {len(lean_encoded):,} | " +
-                        " | ".join(f"{value:.1f}" for value in rates) + " |")
+            c_encoded, c_decoded, c_encode, c_decode = run(args.reference, inputs, fixture_dir, "c")
+            if not cmp(c_decoded, raw_path, shallow=False):
+                raise SystemExit(f"{label}: C reference decoded pixels differ from the input")
 
-    report = "\n".join(rows) + "\n"
+            lean_times = []
+            for version, binary in (("baseline", args.lean), ("optimized", args.fast)):
+                encoded, decoded, encode_ns, decode_ns = run(binary, inputs, fixture_dir, version)
+                if not cmp(encoded, c_encoded, shallow=False):
+                    raise SystemExit(f"{label}: {version} Lean encoded file differs from C")
+                if not cmp(decoded, raw_path, shallow=False):
+                    raise SystemExit(f"{label}: {version} Lean decoded pixels differ from the input")
+                lean_times.append((encode_ns, decode_ns))
+
+            (lean_encode, lean_decode), (fast_encode, fast_decode) = lean_times
+            enc_rates = [rate(len(raw), nanos) for nanos in (lean_encode, fast_encode, c_encode)]
+            dec_rates = [rate(len(raw), nanos) for nanos in (lean_decode, fast_decode, c_decode)]
+            encode_rows.append(
+                f"| {label} | {c_encoded.stat().st_size:,} | "
+                + " | ".join(f"{value:.1f}" for value in enc_rates)
+                + f" | {lean_encode / fast_encode:.2f}× |"
+            )
+            decode_rows.append(
+                f"| {label} | "
+                + " | ".join(f"{value:.1f}" for value in dec_rates)
+                + f" | {lean_decode / fast_decode:.2f}× |"
+            )
+
+    report = "\n".join([*intro, *encode_rows, "", *decode_rows]) + "\n"
     print(report, end="")
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

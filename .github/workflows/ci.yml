@@ -17,10 +17,10 @@ jobs:
       - uses: leanprover/lean-action@v1
         with:
           auto-config: false
-      - name: Build Lean library and native benchmark
+      - name: Build Lean library and native benchmarks
         run: |
           lake build
-          lake build qoi-bench
+          lake build qoi-bench qoi-bench-fast
       - name: Run Lean tests
         run: lake env lean --run Test.lean
       - name: Build vendored C reference

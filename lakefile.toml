@@ -4,7 +4,16 @@ defaultTargets = ["QOI"]
 
 [[lean_lib]]
 name = "QOI"
+globs = ["QOI", "QOI.Fast"]
 
 [[lean_exe]]
 name = "qoi-bench"
 root = "Bench"
+
+[[lean_lib]]
+name = "BenchSupport"
+roots = ["Bench.Driver"]
+
+[[lean_exe]]
+name = "qoi-bench-fast"
+root = "FastBench"

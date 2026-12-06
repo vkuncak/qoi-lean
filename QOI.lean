@@ -28,42 +28,43 @@ def Image.Valid (img : Image) : Prop :=
 instance (img : Image) : Decidable img.Valid :=
   by unfold Image.Valid; infer_instance
 
-private structure Pixel where
+/- The fast implementation uses these codec definitions as its refinement model. -/
+structure Pixel where
   r : UInt8
   g : UInt8
   b : UInt8
   a : UInt8
   deriving DecidableEq, Inhabited
 
-@[inline] private def Pixel.slot (p : Pixel) : Nat :=
+@[inline] def Pixel.slot (p : Pixel) : Nat :=
   ((p.r * 3 + p.g * 5 + p.b * 7 + p.a * 11) % 64).toNat
 
-private def initial : Pixel := ⟨0, 0, 0, 255⟩
-private def emptyIndex : Array Pixel := Array.replicate 64 default
+def initial : Pixel := ⟨0, 0, 0, 255⟩
+def emptyIndex : Array Pixel := Array.replicate 64 default
 
-@[inline] private def byteAt (b : ByteArray) (i : Nat) : UInt8 :=
+@[inline] def byteAt (b : ByteArray) (i : Nat) : UInt8 :=
   if h : i < b.size then b[i] else 0
 
-@[inline] private def readPixel (pixels : ByteArray) (pos channels : Nat)
+@[inline] def readPixel (pixels : ByteArray) (pos channels : Nat)
     (alpha : UInt8) : Pixel :=
   ⟨byteAt pixels pos, byteAt pixels (pos + 1), byteAt pixels (pos + 2),
     if channels = 4 then byteAt pixels (pos + 3) else alpha⟩
 
-@[inline] private def writePixel (out : ByteArray) (channels : Nat) (p : Pixel) :
+@[inline] def writePixel (out : ByteArray) (channels : Nat) (p : Pixel) :
     ByteArray :=
   let out := ((out.push p.r).push p.g).push p.b
   if channels = 4 then out.push p.a else out
 
-@[inline] private def applyDiff (p : Pixel) (tag : UInt8) : Pixel :=
+@[inline] def applyDiff (p : Pixel) (tag : UInt8) : Pixel :=
   ⟨p.r + (tag / 16 % 4) - 2, p.g + (tag / 4 % 4) - 2,
     p.b + (tag % 4) - 2, p.a⟩
 
-@[inline] private def applyLuma (p : Pixel) (tag payload : UInt8) : Pixel :=
+@[inline] def applyLuma (p : Pixel) (tag payload : UInt8) : Pixel :=
   let dg := (tag % 64) - 32
   ⟨p.r + dg + (payload / 16) - 8, p.g + dg,
     p.b + dg + (payload % 16) - 8, p.a⟩
 
-@[inline] private def emitNonRun (out : ByteArray) (table : Array Pixel)
+@[inline] def emitNonRun (out : ByteArray) (table : Array Pixel)
     (prev p : Pixel) : ByteArray × Array Pixel :=
   let slot := p.slot
   if table[slot]?.getD default = p then
@@ -90,10 +91,10 @@ private def emptyIndex : Array Pixel := Array.replicate 64 default
     else
       (writePixel (out.push 255) 4 p, table)
 
-@[inline] private def flushRun (out : ByteArray) (run : Nat) : ByteArray :=
+@[inline] def flushRun (out : ByteArray) (run : Nat) : ByteArray :=
   if run = 0 then out else out.push (UInt8.ofNat (191 + run))
 
-private def encodeLoop (pixels : ByteArray) (channels : Nat) :
+def encodeLoop (pixels : ByteArray) (channels : Nat) :
     Nat → Nat → Pixel → Array Pixel → Nat → ByteArray → ByteArray
   | 0, _, _, _, run, out =>
     flushRun out run
@@ -109,14 +110,14 @@ private def encodeLoop (pixels : ByteArray) (channels : Nat) :
       let (out, table) := emitNonRun out table prev p
       encodeLoop pixels channels remaining (pos + channels) p table 0 out
 
-private def read32 (bytes : ByteArray) (pos : Nat) : Nat :=
+def read32 (bytes : ByteArray) (pos : Nat) : Nat :=
   ((byteAt bytes pos).toNat * 256 + (byteAt bytes (pos + 1)).toNat) * 65536 +
     (byteAt bytes (pos + 2)).toNat * 256 + (byteAt bytes (pos + 3)).toNat
 
-private def magic : Nat := 0x716f6966
-private def endMark : ByteArray := ⟨#[0, 0, 0, 0, 0, 0, 0, 1]⟩
+def magic : Nat := 0x716f6966
+def endMark : ByteArray := ⟨#[0, 0, 0, 0, 0, 0, 0, 1]⟩
 
-private def headerList (h : Header) : List UInt8 :=
+def headerList (h : Header) : List UInt8 :=
   [113, 111, 105, 102,
     UInt8.ofNat (h.width / 16777216), UInt8.ofNat (h.width / 65536),
     UInt8.ofNat (h.width / 256), UInt8.ofNat h.width,
@@ -124,7 +125,7 @@ private def headerList (h : Header) : List UInt8 :=
     UInt8.ofNat (h.height / 256), UInt8.ofNat h.height,
     UInt8.ofNat h.channels, 0]
 
-private def encodeBody (img : Image) : ByteArray :=
+def encodeBody (img : Image) : ByteArray :=
   let h := img.header
   let out := ByteArray.emptyWithCapacity (22 + h.pixelCount * (h.channels + 1))
   let out := out ++ (headerList h).toByteArray
@@ -137,11 +138,11 @@ def encode (img : Image) : Option ByteArray :=
   else
     none
 
-private def repeatPixel (channels : Nat) (p : Pixel) : Nat → ByteArray → ByteArray
+def repeatPixel (channels : Nat) (p : Pixel) : Nat → ByteArray → ByteArray
   | 0, out => out
   | n + 1, out => repeatPixel channels p n (writePixel out channels p)
 
-@[inline] private def parseNonRun (bytes : ByteArray) (pos : Nat) (prev : Pixel)
+@[inline] def parseNonRun (bytes : ByteArray) (pos : Nat) (prev : Pixel)
     (table : Array Pixel) (tag : UInt8) : Pixel × Nat :=
 if tag < 64 then
   (table[tag.toNat]?.getD default, 1)
@@ -154,7 +155,7 @@ else if tag = 254 then
 else
   (readPixel bytes (pos + 1) 4 prev.a, 5)
 
-private def decodeLoop (bytes : ByteArray) (channels endPos : Nat)
+def decodeLoop (bytes : ByteArray) (channels endPos : Nat)
     (left pos : Nat) (prev : Pixel) (table : Array Pixel) (out : ByteArray) :
     Option ByteArray :=
   if _hz : left = 0 then
