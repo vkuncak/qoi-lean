@@ -1,4 +1,5 @@
 import QOI.Fast
+import QOI.Experiments
 
 open QOI
 
@@ -55,7 +56,22 @@ private def checkCodec (codec : String) (encode : Image → Option ByteArray)
   let shortPayload : ByteArray := (headerList hugeHeader).toByteArray ++ ⟨#[253] ++ marker⟩
   check (pure (decode shortPayload).isNone) "decoder accepted a payload too short for its dimensions"
 
+private def checkExperimentalEncoder (name : String) (encode : Image → Option ByteArray) :
+    IO Unit := do
+  for channels in [3, 4] do
+    -- Long enough for literal-heavy output to cross multiple 4 KiB staging boundaries.
+    let width := 4097
+    let image : Image := ⟨⟨width, 1, channels⟩, randomPixels (width * channels) 42⟩
+    let some expected := QOI.encode image | throw (IO.userError "baseline rejected staging fixture")
+    let some actual := encode image | throw (IO.userError s!"{name} rejected staging fixture")
+    check (pure (actual.data == expected.data)) s!"{name} changed the {channels}-channel codestream"
+    check (pure (roundTrip encode QOI.Fast.decode image)) s!"{name} staging fixture round trip failed"
+  let wrongLength : Image := ⟨⟨2, 1, 4⟩, ⟨#[0, 0, 0, 255]⟩⟩
+  check (pure (encode wrongLength).isNone) s!"{name} accepted an incomplete pixel buffer"
+
 def main : IO Unit := do
   checkCodec "Baseline" QOI.encode QOI.decode
   checkCodec "Optimized" QOI.Fast.encode QOI.Fast.decode
+  checkExperimentalEncoder "Indexed" QOI.Experiments.encodeIndexed
+  checkExperimentalEncoder "Staged" QOI.Experiments.encodeStaged
   IO.println "QOI tests passed"
